@@ -221,7 +221,7 @@ C:\prometheus\prometheus.exe --config.file=prometheus.yml
 Buka **`http://localhost:9090/targets`** dan pastikan job `boonese-gamestore` (`localhost:3030/metrics`) berstatus **UP** (interval scrape setiap `5s`).
 
 ### 3. Jalankan Grafana & Import Dashboard
-1. Jalankan service atau binary Grafana (`grafana-server.exe`), lalu buka **`http://localhost:3000`** (login default: `admin` / `admin`).
+1. Jalankan service atau binary Grafana (`grafana.exe server` untuk Grafana v13+, atau `grafana-server.exe` untuk versi lama), lalu buka **`http://localhost:3000`** (login default: `admin` / `admin`).
 2. Tambahkan data source Prometheus:
    - Buka **Connections → Data sources → Add data source → Prometheus**.
    - Isi **Prometheus server URL** dengan `http://localhost:9090`.
@@ -236,6 +236,41 @@ Buka **`http://localhost:9090/targets`** dan pastikan job `boonese-gamestore` (`
 
 ### 4. Simulasi Beban Real-Time
 Biarkan dashboard Grafana terbuka (atur auto-refresh ke **`5s`**), lalu jalankan `k6 run test-load.js` di terminal lain untuk melihat lonjakan CPU dan Memory secara langsung.
+
+---
+
+## Hasil Pengujian & Verifikasi
+
+Ringkasan hasil verifikasi akhir seluruh komponen proyek:
+
+### 1. Jest Automated Testing (`npm test`)
+- **Status:** **PASS** — `1 passed, 1 total` suite (`src/transactions/transaction.spec.ts`), **`3 passed, 3 total`** skenario (terverifikasi 2x eksekusi berturut-turut, state database tetap bersih: `3` users, `10` games, `30` available keys, `0` transaksi sisa):
+  - `should return 404 when requesting a game that does not exist` (`GET /games/99999` & `POST /transactions/purchase` → `404`)
+  - `should successfully purchase a game and mark the key as SOLD` (`POST /transactions/purchase` → `201`, activation `key` dikembalikan, status key di DB menjadi `SOLD`)
+  - `should return 400 and create no transaction when game is out of stock` (`POST /transactions/purchase` → `400`, jumlah record di `transactions` tidak bertambah)
+
+### 2. k6 Load Testing (`k6 run test-load.js`)
+- **Status:** **PASS** (exit code `0`, seluruh threshold terpenuhi)
+- **Konfigurasi:** `15s` ramp-up (`0 → 50` VU), `30s` steady (`50` VU), `15s` ramp-down (`50 → 0` VU) ke `GET http://localhost:3030/games` (`sleep(0.5)`).
+
+| Metrik | Hasil Aktual | Threshold / Target | Status |
+|---|---|---|---|
+| `checks_succeeded` (`status is 200`) | `100.00%` (`4.525 / 4.525`) | `100%` | PASS |
+| `http_reqs` | `4.525` (`75,16 req/s`) | — | — |
+| `http_req_duration` (`p(95)`) | `2.57ms` *(avg `1.02ms`, med `800.5µs`, max `7.22ms`)* | `p(95) < 250ms` | PASS |
+| `http_req_failed` | `0.00%` (`0 / 4.525`) | `rate < 2%` | PASS |
+
+### 3. Prometheus Telemetry (`src/metrics/` & `prometheus.yml`)
+- **Build (`npm run build`):** Lulus tanpa error.
+- **Endpoint `/metrics`:** Aktif di `http://localhost:3030/metrics` dan mengekspos metrik Node.js via `prom-client` (`process_resident_memory_bytes`, `process_start_time_seconds`, `process_cpu_seconds_total`, dll.).
+- **Prometheus Target Health (`http://localhost:9090/targets`):** Job `boonese-gamestore` (`http://localhost:3030/metrics`) berstatus **`UP` (`1/1 up`)** dengan `scrape_interval: 5s`.
+
+### 4. Grafana Dashboard (`boonese-gaming-dashboard.json`)
+- **Status:** Valid JSON ekspor **Grafana OSS v13.0.2** (`dashboard.grafana.app/v2`) dengan portable datasource label (`prometheus-1`).
+- **Panel terverifikasi live:**
+  - **Memory Usage** — `Gauge`, unit `MB` (`decmbytes`), query `process_resident_memory_bytes / 1000 / 1000`
+  - **Process Uptime** — `Stat`, unit `Duration (s)` (`dtdurations`), query `time() - process_start_time_seconds`
+  - **System CPU Usage** — `Time series`, unit `%` (`percent`), query `rate(process_cpu_seconds_total[30s]) * 100`
 
 ---
 
